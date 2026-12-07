@@ -2,26 +2,38 @@
  * SPDX-License-Identifier: LicenseRef-CSSL-1.0
  */
 
-#include "../../../../src/xApp/e42_xapp_api.h"
 #include "../../../../src/util/alg_ds/alg/defer.h"
-#include "../../../../src/util/time_now_us.h"
 #include "../../../../src/util/alg_ds/alg/murmur_hash_32.h"
-#include "../../../../src/util/alg_ds/ds/lock_guard/lock_guard.h"
 #include "../../../../src/util/alg_ds/ds/assoc_container/assoc_generic.h"
+#include "../../../../src/util/alg_ds/ds/lock_guard/lock_guard.h"
 #include "../../../../src/util/e.h"
-
-#include <stdlib.h>
-#include <stdio.h>
-#include <time.h>
-#include <unistd.h>
-#include <signal.h>
+#include "../../../../src/util/time_now_us.h"
+#include "../../../../src/xApp/e42_xapp_api.h"
+#include "../metrics_factory.h"
+#include <errno.h>
+#include <math.h>
 #include <pthread.h>
+#include <signal.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
 
-static
-uint64_t const period_ms = 1000;
+#define COLOR_RED "\x1b[31m"
+#define COLOR_GREEN "\x1b[32m"
+#define COLOR_YELLOW "\x1b[33m"
+#define COLOR_BLUE "\x1b[34m"
+#define COLOR_MAGENTA "\x1b[35m"
+#define COLOR_CYAN "\x1b[36m"
+#define COLOR_RESET "\x1b[0m"
 
-static
-pthread_mutex_t mtx;
+static uint64_t const period_ms = 1000;
+
+static pthread_mutex_t mtx;
+
+static char current_e2_node_id[256];
+static uint8_t cfg_slicing_sst = 1;
+static uint32_t cfg_slicing_sd = 0xFFFFFF;
 
 static
 assoc_ht_open_t ht = {0};
@@ -77,15 +89,46 @@ void init_kpm_meas_unit_hash_table(void)
   fclose(fp);
 }
 
-static
-char *get_meas_unit(const char *name)
-{
-  return assoc_ht_open_value(&ht, &name);
+static char *get_meas_unit(const char *name) {
+  char *val = assoc_ht_open_value(&ht, &name);
+  if (!val || strcmp(val, "[]") == 0) {
+    return "";
+  }
+  return val;
 }
 
-static
-void log_gnb_ue_id(ue_id_e2sm_t ue_id)
-{
+static __attribute__((unused)) int get_mapped_node_id(const char *node_type, uint32_t orig_id) {
+  static struct {
+    char type[32];
+    uint32_t orig_id;
+    int mapped_id;
+  } id_map[256];
+  static int id_map_count = 0;
+
+  for (int i = 0; i < id_map_count; i++) {
+    if (strcmp(id_map[i].type, node_type) == 0 && id_map[i].orig_id == orig_id) {
+      return id_map[i].mapped_id;
+    }
+  }
+
+  int new_id = 1;
+  for (int i = 0; i < id_map_count; i++) {
+    if (strcmp(id_map[i].type, node_type) == 0) {
+      new_id++;
+    }
+  }
+
+  if (id_map_count < 256) {
+    strncpy(id_map[id_map_count].type, node_type, sizeof(id_map[0].type) - 1);
+    id_map[id_map_count].orig_id = orig_id;
+    id_map[id_map_count].mapped_id = new_id;
+    id_map_count++;
+  }
+
+  return new_id;
+}
+
+static void log_gnb_ue_id(ue_id_e2sm_t ue_id) {
   if (ue_id.gnb.gnb_cu_ue_f1ap_lst != NULL) {
     for (size_t i = 0; i < ue_id.gnb.gnb_cu_ue_f1ap_lst_len; i++) {
       printf("UE ID type = gNB-CU, gnb_cu_ue_f1ap = %u\n", ue_id.gnb.gnb_cu_ue_f1ap_lst[i]);
@@ -134,32 +177,61 @@ void log_int_value(const char *name_str, const label_info_lst_t label_info, cons
 {
   char *name_unit = get_meas_unit(name_str);
   if (label_info.noLabel != NULL) {
-    printf("%s = %d %s\n", name_str, meas_record.int_val, name_unit);
+    printf(COLOR_CYAN "%s" COLOR_RESET " = %d " COLOR_MAGENTA "%s" COLOR_RESET "\n", name_str, meas_record.int_val,
+           name_unit);
   } else if (label_info.distBinX != NULL && meas_record.int_val > 0) {
-    printf("%s[BinX=%d", name_str, *label_info.distBinX);
-    if (label_info.distBinY != NULL)
+    printf(COLOR_CYAN "%s[BinX=%d", name_str, *label_info.distBinX);
+    if (label_info.distBinY != NULL) {
       printf("][BinY=%d", *label_info.distBinY);
-    if (label_info.distBinZ != NULL)
+    }
+    if (label_info.distBinZ != NULL) {
       printf("][BinZ=%d", *label_info.distBinZ);
-    printf("] = %d %s\n", meas_record.int_val, name_unit);
+    }
+    printf("]" COLOR_RESET " = %d " COLOR_MAGENTA "%s" COLOR_RESET "\n", meas_record.int_val, name_unit);
   }
 }
 
-static
-void log_real_value(const char *name_str, const label_info_lst_t label_info, const meas_record_lst_t meas_record)
-{
-  (void)label_info;
+static void log_real_value(const char *name_str, const label_info_lst_t label_info,
+                           const meas_record_lst_t meas_record) {
   char *name_unit = get_meas_unit(name_str);
-  printf("%s = %.2f %s\n", name_str, meas_record.real_val, name_unit);
+  if (label_info.noLabel != NULL) {
+    if (isnan(meas_record.real_val)) {
+      printf(COLOR_CYAN "%s" COLOR_RESET " =  " COLOR_MAGENTA "%s" COLOR_RESET "\n", name_str, name_unit);
+    } else {
+      printf(COLOR_CYAN "%s" COLOR_RESET " = %.2f " COLOR_MAGENTA "%s" COLOR_RESET "\n", name_str, meas_record.real_val,
+             name_unit);
+    }
+  } else if (label_info.distBinX != NULL) {
+    printf(COLOR_CYAN "%s[BinX=%d", name_str, *label_info.distBinX);
+    if (label_info.distBinY != NULL) {
+      printf("][BinY=%d", *label_info.distBinY);
+    }
+    if (label_info.distBinZ != NULL) {
+      printf("][BinZ=%d", *label_info.distBinZ);
+    }
+    if (isnan(meas_record.real_val)) {
+      printf("]" COLOR_RESET " =  " COLOR_MAGENTA "%s" COLOR_RESET "\n", name_unit);
+    } else {
+      printf("]" COLOR_RESET " = %.2f " COLOR_MAGENTA "%s" COLOR_RESET "\n", meas_record.real_val, name_unit);
+    }
+  }
 }
 
-static
-void log_no_value(const char *name_str, const label_info_lst_t label_info, const meas_record_lst_t meas_record)
-{
-  // The E2 node reports the measurement as not available (noValue), e.g. OCUDU for DRB.RlcDelayUl
-  (void)label_info;
+static void log_no_value(const char *name_str, const label_info_lst_t label_info, const meas_record_lst_t meas_record) {
   (void)meas_record;
-  printf("%s = no value\n", name_str);
+  char *name_unit = get_meas_unit(name_str);
+  if (label_info.noLabel != NULL) {
+    printf(COLOR_CYAN "%s" COLOR_RESET " = NULL " COLOR_MAGENTA "%s" COLOR_RESET "\n", name_str, name_unit);
+  } else if (label_info.distBinX != NULL) {
+    printf(COLOR_CYAN "%s[BinX=%d", name_str, *label_info.distBinX);
+    if (label_info.distBinY != NULL) {
+      printf("][BinY=%d", *label_info.distBinY);
+    }
+    if (label_info.distBinZ != NULL) {
+      printf("][BinZ=%d", *label_info.distBinZ);
+    }
+    printf("]" COLOR_RESET " = NULL " COLOR_MAGENTA "%s" COLOR_RESET "\n", name_unit);
+  }
 }
 
 typedef void (*log_meas_value)(const char *name_str, const label_info_lst_t label_info, const meas_record_lst_t meas_record);
@@ -175,6 +247,10 @@ static
 void match_meas_name_type(const meas_type_t meas_type, const label_info_lst_t label_info, const meas_record_lst_t record_item)
 {
   // Get the value of the Measurement
+  if (record_item.value >= END_MEAS_VALUE || get_meas_value[record_item.value] == NULL) {
+    printf("[xApp] WARNING: Unsupported measurement value type %d\n", record_item.value);
+    return;
+  }
   char *name_str = cp_ba_to_str(meas_type.name);
   get_meas_value[record_item.value](name_str, label_info, record_item);
   free(name_str);
@@ -206,16 +282,59 @@ void log_kpm_measurements(kpm_ind_msg_format_1_t const* msg_frm_1)
   for (size_t j = 0; j < msg_frm_1->meas_data_lst_len; j++) {
     meas_data_lst_t const data_item = msg_frm_1->meas_data_lst[j];
 
+    size_t rec_idx = 0;
     for (size_t i = 0; i < msg_frm_1->meas_info_lst_len; i++) {
       const meas_info_format_1_lst_t info_item = msg_frm_1->meas_info_lst[i];
-      for (size_t z = 0; z < info_item.label_info_lst_len; z++) {
-        const label_info_lst_t label_info = info_item.label_info_lst[z];
-        const meas_record_lst_t record_item = data_item.meas_record_lst[i + z];
+      if (info_item.label_info_lst_len > 1 && info_item.meas_type.type == NAME_MEAS_TYPE) {
+        char *name_str = cp_ba_to_str(info_item.meas_type.name);
+        char *name_unit = get_meas_unit(name_str);
+        char arr_str[8192];
+        format_meas_record_array(arr_str, sizeof(arr_str), info_item.label_info_lst, info_item.label_info_lst_len,
+                                 data_item.meas_record_lst, rec_idx);
+        printf(COLOR_CYAN "%s" COLOR_RESET " = %s " COLOR_MAGENTA "%s" COLOR_RESET "\n", name_str, arr_str, name_unit);
 
-        match_meas_type[info_item.meas_type.type](info_item.meas_type, label_info, record_item);
+        factory_metrics_array_t f_metrics =
+            process_metric_factory(current_e2_node_id, name_str, info_item.label_info_lst, info_item.label_info_lst_len,
+                                   data_item.meas_record_lst, rec_idx);
+        for (size_t m = 0; m < f_metrics.count; m++) {
+          char *f_name_unit = get_meas_unit(f_metrics.metrics[m].name);
+          if (!f_name_unit || f_name_unit[0] == '\0') {
+            if (strncmp(f_metrics.metrics[m].name, "RSRP", 4) == 0) {
+              f_name_unit = "[dBm]";
+            } else if (strncmp(f_metrics.metrics[m].name, "SINR", 4) == 0) {
+              f_name_unit = "[dB]";
+            } else {
+              f_name_unit = "";
+            }
+          }
 
-        if (data_item.incomplete_flag && *data_item.incomplete_flag == TRUE_ENUM_VALUE)
-          printf("Measurement Record not reliable");
+          if (f_metrics.metrics[m].value_type == 0) {
+            printf(COLOR_CYAN "%s" COLOR_RESET " = %d " COLOR_MAGENTA "%s" COLOR_RESET "\n", f_metrics.metrics[m].name,
+                   f_metrics.metrics[m].int_val, f_name_unit);
+          } else {
+            if (isnan(f_metrics.metrics[m].real_val)) {
+              printf(COLOR_CYAN "%s" COLOR_RESET " =  " COLOR_MAGENTA "%s" COLOR_RESET "\n", f_metrics.metrics[m].name,
+                     f_name_unit);
+            } else {
+              printf(COLOR_CYAN "%s" COLOR_RESET " = %.2f " COLOR_MAGENTA "%s" COLOR_RESET "\n",
+                     f_metrics.metrics[m].name, f_metrics.metrics[m].real_val, f_name_unit);
+            }
+          }
+        }
+        free_factory_metrics(&f_metrics);
+        free(name_str);
+        rec_idx += info_item.label_info_lst_len;
+      } else {
+        for (size_t z = 0; z < info_item.label_info_lst_len; z++) {
+          const label_info_lst_t label_info = info_item.label_info_lst[z];
+          const meas_record_lst_t record_item = data_item.meas_record_lst[rec_idx++];
+
+          match_meas_type[info_item.meas_type.type](info_item.meas_type, label_info, record_item);
+
+          if (data_item.incomplete_flag && *data_item.incomplete_flag == TRUE_ENUM_VALUE) {
+            printf("Measurement Record not reliable\n");
+          }
+        }
       }
     }
   }
@@ -229,16 +348,72 @@ void log_kpm_ind_msg_frm_3(kpm_ind_msg_format_3_t const* msg)
     // log UE ID
     ue_id_e2sm_t const ue_id_e2sm = msg->meas_report_per_ue[i].ue_meas_report_lst;
     ue_id_e2sm_e const type = ue_id_e2sm.type;
-    log_ue_id_e2sm[type](ue_id_e2sm);
+    if (type < END_UE_ID_E2SM && log_ue_id_e2sm[type] != NULL) {
+      log_ue_id_e2sm[type](ue_id_e2sm);
+    }
 
     // log measurements
     log_kpm_measurements(&msg->meas_report_per_ue[i].ind_msg_format_1);
   }
 }
 
-static
-void sm_cb_kpm(sm_ag_if_rd_t const* rd)
-{
+static void log_format_2_ue(void *context, const ue_id_e2sm_t *ue_id) {
+  (void)context;
+  if (ue_id->type < END_UE_ID_E2SM && log_ue_id_e2sm[ue_id->type] != NULL) {
+    log_ue_id_e2sm[ue_id->type](*ue_id);
+  }
+}
+
+static void log_format_2_measurement(void *context, const meas_type_t *meas_type, const label_info_lst_t *label,
+                                     const meas_record_lst_t *record) {
+  (void)context;
+  match_meas_type[meas_type->type](*meas_type, *label, *record);
+}
+
+static void finish_format_2_ue(void *context, bool incomplete) {
+  (void)context;
+  if (incomplete) {
+    printf("Measurement Record not reliable\n");
+  }
+}
+
+static void log_kpm_ind_msg_frm_2(kpm_ind_msg_format_2_t const *msg) {
+  const kpm_format_2_visitor_t visitor = {
+      .begin_ue = log_format_2_ue,
+      .measurement = log_format_2_measurement,
+      .end_ue = finish_format_2_ue,
+  };
+  kpm_visit_format_2(msg, &visitor, NULL);
+}
+
+static __attribute__((unused)) void load_slice_from_env(void) {
+  const char *s;
+  char *end = NULL;
+  errno = 0;
+
+  s = getenv("SST");
+  if (s && *s) {
+    unsigned long v = strtoul(s, &end, 0);
+    if (end != s && errno == 0 && v <= 0xFFul) {
+      cfg_slicing_sst = (uint8_t)v;
+    }
+  }
+
+  errno = 0;
+  end = NULL;
+  s = getenv("SD");
+  if (s && *s) {
+    unsigned long v = strtoul(s, &end, 0);
+    if (end != s && errno == 0) {
+      cfg_slicing_sd = ((uint32_t)v) & 0xFFFFFFu;
+    }
+  }
+
+  printf("[xApp] Using S-NSSAI SST=%u SD=%06x (env SST/SD can override)\n", (unsigned)cfg_slicing_sst,
+         (unsigned)(cfg_slicing_sd & 0xFFFFFFu));
+}
+
+static void sm_cb_kpm(sm_ag_if_rd_t const *rd, global_e2_node_id_t const *node_id) {
   assert(rd != NULL);
   assert(rd->type == INDICATION_MSG_AGENT_IF_ANS_V0);
   assert(rd->ind.type == KPM_STATS_V3_0);
@@ -247,20 +422,29 @@ void sm_cb_kpm(sm_ag_if_rd_t const* rd)
   kpm_ind_data_t const* ind = &rd->ind.kpm.ind;
   kpm_ric_ind_hdr_format_1_t const* hdr_frm_1 = &ind->hdr.kpm_ric_ind_hdr_format_1;
 
-  int64_t const now = time_now_us();
+  if (node_id != NULL) {
+    kpm_remember_ues(node_id, &ind->msg);
+  }
+
 #if defined KPM_V2_01 || defined KPM_V2_03
   int64_t const start_us = (int64_t)hdr_frm_1->collectStartTime * 1000000; // whole seconds in v2
 #else
   int64_t const start_us = hdr_frm_1->collectStartTime;
 #endif
+  int64_t const now = time_now_us();
   static int counter = 1;
   {
     lock_guard(&mtx);
 
+    format_e2_node_id(current_e2_node_id, sizeof(current_e2_node_id), node_id);
+    printf("E2 node: %s\n", current_e2_node_id);
     printf("\n%7d KPM ind_msg latency = %ld [μs]\n", counter, now - start_us); // xApp <-> E2 Node
 
     if (ind->msg.type == FORMAT_1_INDICATION_MESSAGE) {
+      format_kpm_cell_node_id(current_e2_node_id, sizeof(current_e2_node_id), node_id);
       log_kpm_measurements(&ind->msg.frm_1);
+    } else if (ind->msg.type == FORMAT_2_INDICATION_MESSAGE) {
+      log_kpm_ind_msg_frm_2(&ind->msg.frm_2);
     } else if (ind->msg.type == FORMAT_3_INDICATION_MESSAGE) {
       log_kpm_ind_msg_frm_3(&ind->msg.frm_3);
     } else {
@@ -270,279 +454,7 @@ void sm_cb_kpm(sm_ag_if_rd_t const* rd)
   }
 }
 
-static
-test_info_lst_t filter_predicate(test_cond_type_e type, test_cond_e cond, int value)
-{
-  test_info_lst_t dst = {0};
-
-  dst.test_cond_type = type;
-  // It can only be TRUE_TEST_COND_TYPE so it does not matter the type
-  // but ugly ugly...
-  dst.S_NSSAI = TRUE_TEST_COND_TYPE;
-
-  dst.test_cond = calloc(1, sizeof(test_cond_e));
-  assert(dst.test_cond != NULL && "Memory exhausted");
-  *dst.test_cond = cond;
-
-  dst.test_cond_value = calloc(1, sizeof(test_cond_value_t));
-  assert(dst.test_cond_value != NULL && "Memory exhausted");
-  dst.test_cond_value->type = OCTET_STRING_TEST_COND_VALUE;
-
-  dst.test_cond_value->octet_string_value = calloc(1, sizeof(byte_array_t));
-  assert(dst.test_cond_value->octet_string_value != NULL && "Memory exhausted");
-  const size_t len_nssai = 1;
-  dst.test_cond_value->octet_string_value->len = len_nssai;
-  dst.test_cond_value->octet_string_value->buf = calloc(len_nssai, sizeof(uint8_t));
-  assert(dst.test_cond_value->octet_string_value->buf != NULL && "Memory exhausted");
-  dst.test_cond_value->octet_string_value->buf[0] = value;
-
-  return dst;
-}
-
-static
-label_info_lst_t fill_kpm_label(void)
-{
-  label_info_lst_t label_item = {0};
-
-  label_item.noLabel = ecalloc(1, sizeof(enum_value_e));
-  *label_item.noLabel = TRUE_ENUM_VALUE;
-
-  return label_item;
-}
-
-static
-kpm_act_def_format_1_t fill_act_def_frm_1(ric_report_style_item_t const* report_item)
-{
-  assert(report_item != NULL);
-
-  kpm_act_def_format_1_t ad_frm_1 = {0};
-
-  size_t const sz = report_item->meas_info_for_action_lst_len;
-
-  // [1, 65535]
-  ad_frm_1.meas_info_lst_len = sz;
-  ad_frm_1.meas_info_lst = calloc(sz, sizeof(meas_info_format_1_lst_t));
-  assert(ad_frm_1.meas_info_lst != NULL && "Memory exhausted");
-
-  for (size_t i = 0; i < sz; i++) {
-    meas_info_format_1_lst_t* meas_item = &ad_frm_1.meas_info_lst[i];
-    // 8.3.9
-    // Measurement Name
-    meas_item->meas_type.type = NAME_MEAS_TYPE;
-    meas_item->meas_type.name = copy_byte_array(report_item->meas_info_for_action_lst[i].name);
-
-    // [1, 2147483647]
-    // 8.3.11
-    meas_item->label_info_lst_len = 1;
-    meas_item->label_info_lst = ecalloc(1, sizeof(label_info_lst_t));
-    meas_item->label_info_lst[0] = fill_kpm_label();
-  }
-
-  // 8.3.8 [0, 4294967295]
-  ad_frm_1.gran_period_ms = period_ms;
-
-  // 8.3.20 - OPTIONAL
-  ad_frm_1.cell_global_id = NULL;
-
-#if defined KPM_V2_03 || defined KPM_V3_00
-  // [0, 65535]
-  ad_frm_1.meas_bin_range_info_lst_len = 0;
-  ad_frm_1.meas_bin_info_lst = NULL;
-#endif
-
-  return ad_frm_1;
-}
-
-static
-kpm_act_def_t fill_report_style_4(ric_report_style_item_t const* report_item)
-{
-  assert(report_item != NULL);
-  assert(report_item->act_def_format_type == FORMAT_4_ACTION_DEFINITION);
-
-  kpm_act_def_t act_def = {.type = FORMAT_4_ACTION_DEFINITION};
-
-  // Fill matching condition
-  // [1, 32768]
-  act_def.frm_4.matching_cond_lst_len = 1;
-  act_def.frm_4.matching_cond_lst = calloc(act_def.frm_4.matching_cond_lst_len, sizeof(matching_condition_format_4_lst_t));
-  assert(act_def.frm_4.matching_cond_lst != NULL && "Memory exhausted");
-  // Filter connected UEs by S-NSSAI criteria
-  test_cond_type_e const type = S_NSSAI_TEST_COND_TYPE; // CQI_TEST_COND_TYPE
-  test_cond_e const condition = EQUAL_TEST_COND; // GREATERTHAN_TEST_COND
-  int const value = 1;
-  act_def.frm_4.matching_cond_lst[0].test_info_lst = filter_predicate(type, condition, value);
-
-  // Fill Action Definition Format 1
-  // 8.2.1.2.1
-  act_def.frm_4.action_def_format_1 = fill_act_def_frm_1(report_item);
-
-  return act_def;
-}
-
-/* Builds a label with distBinX set, and distBinY/distBinZ set only if the
- * corresponding pointer is non-NULL - i.e. only X, X and Y, or all three. */
-static
-label_info_lst_t fill_distribution_bin_label(const uint32_t x, const uint32_t* y, const uint32_t* z)
-{
-  label_info_lst_t label_item = {0};
-
-  label_item.distBinX = calloc(1, sizeof(uint32_t));
-  assert(label_item.distBinX != NULL);
-  *label_item.distBinX = x;
-
-  if (y != NULL) {
-    label_item.distBinY = calloc(1, sizeof(uint32_t));
-    assert(label_item.distBinY != NULL);
-    *label_item.distBinY = *y;
-  }
-
-  if (z != NULL) {
-    label_item.distBinZ = calloc(1, sizeof(uint32_t));
-    assert(label_item.distBinZ != NULL);
-    *label_item.distBinZ = *z;
-  }
-
-  return label_item;
-}
-
-static
-kpm_act_def_t fill_report_style_1(ric_report_style_item_t const* report_item)
-{
-  assert(report_item != NULL);
-  assert(report_item->act_def_format_type == FORMAT_1_ACTION_DEFINITION);
-
-  kpm_act_def_t act_def = {.type = FORMAT_1_ACTION_DEFINITION};
-
-  // [1, 65535]
-  act_def.frm_1.meas_info_lst_len = report_item->meas_info_for_action_lst_len;
-  act_def.frm_1.meas_info_lst = ecalloc(act_def.frm_1.meas_info_lst_len, sizeof(meas_info_format_1_lst_t));
-  for (size_t i = 0; i < act_def.frm_1.meas_info_lst_len; i++) {
-    meas_info_format_1_lst_t* meas_item = &act_def.frm_1.meas_info_lst[i];
-    // 8.3.9
-    // Measurement Name
-    meas_item->meas_type.type = NAME_MEAS_TYPE;
-    meas_item->meas_type.name = copy_byte_array(report_item->meas_info_for_action_lst[i].name);
-
-    // [1, 2147483647]
-    // 8.3.11
-    if (cmp_str_ba("CARR.PDSCHMCSDist", meas_item->meas_type.name) == 0) {
-      /// 1-8 RI, 1-3 MCS table, 0-31 MCS value
-      meas_item->label_info_lst_len = 8 * 3 * 32;
-      meas_item->label_info_lst = ecalloc(meas_item->label_info_lst_len, sizeof(label_info_lst_t));
-      size_t idx = 0;
-      for (uint32_t x = 1; x <= 8; x++) {
-        for (uint32_t y = 1; y <= 3; y++) {
-          for(uint32_t z = 0; z <= 31; z++) {
-            meas_item->label_info_lst[idx++] = fill_distribution_bin_label(x, &y, &z);
-          }
-        }
-      }
-    } else if (cmp_str_ba("CARR.PUSCHMCSDist", meas_item->meas_type.name) == 0) {
-      /// 1-8 RI, 0-3 MCS table (0, 1, 3 valid), 0-31 MCS value
-      meas_item->label_info_lst_len = 8 * 4 * 32;
-      meas_item->label_info_lst = ecalloc(meas_item->label_info_lst_len, sizeof(label_info_lst_t));
-      size_t idx = 0;
-      for (uint32_t x = 1; x <= 8; x++) {
-        for (uint32_t y = 0; y <= 3; y++) {
-          for(uint32_t z = 0; z <= 31; z++) {
-            meas_item->label_info_lst[idx++] = fill_distribution_bin_label(x, &y, &z);
-          }
-        }
-      }
-    } else if (cmp_str_ba("L1M.SS-RSRP", meas_item->meas_type.name) == 0) {
-      /// 0-127 SS-RSRP report level, TS 38.133; summed across all SSBs (ssbIndex omitted)
-      meas_item->label_info_lst_len = 128;
-      meas_item->label_info_lst = ecalloc(meas_item->label_info_lst_len, sizeof(label_info_lst_t));
-      for (uint32_t x = 0; x <= 127; x++)
-        meas_item->label_info_lst[x] = fill_distribution_bin_label(x, NULL, NULL);
-    } else if (cmp_str_ba("MR.NRScSSSINR", meas_item->meas_type.name) == 0) {
-      /// 0-127 SS-SINR report level, TS 38.133 Table 10.1.16.1-1
-      meas_item->label_info_lst_len = 128;
-      meas_item->label_info_lst = ecalloc(meas_item->label_info_lst_len, sizeof(label_info_lst_t));
-      for (uint32_t x = 0; x <= 127; x++)
-        meas_item->label_info_lst[x] = fill_distribution_bin_label(x, NULL, NULL);
-    } else {
-      meas_item->label_info_lst_len = 1;
-      meas_item->label_info_lst = ecalloc(meas_item->label_info_lst_len, sizeof(label_info_lst_t));
-      meas_item->label_info_lst[0] = fill_kpm_label();
-    }
-  }
-
-  // 8.3.8 [0, 4294967295]
-  act_def.frm_1.gran_period_ms = period_ms;
-
-  // 8.3.20 - OPTIONAL
-  act_def.frm_1.cell_global_id = NULL;
-
-#if defined KPM_V2_03 || defined KPM_V3_00
-  // [0, 65535]
-  act_def.frm_1.meas_bin_range_info_lst_len = 0;
-  act_def.frm_1.meas_bin_info_lst = NULL;
-#endif
-
-  return act_def;
-}
-
-typedef kpm_act_def_t (*fill_kpm_act_def)(ric_report_style_item_t const* report_item);
-
-static
-fill_kpm_act_def get_kpm_act_def[END_RIC_SERVICE_REPORT] = {
-    fill_report_style_1,
-    NULL,
-    NULL,
-    fill_report_style_4,
-    NULL,
-};
-
-static
-kpm_sub_data_t gen_kpm_subs(kpm_ran_function_def_t const* ran_func, ric_report_style_item_t const* report_item)
-{
-  assert(ran_func != NULL);
-  assert(ran_func->ric_event_trigger_style_list != NULL);
-
-  kpm_sub_data_t kpm_sub = {0};
-
-  // Generate Event Trigger
-  assert(ran_func->ric_event_trigger_style_list[0].format_type == FORMAT_1_RIC_EVENT_TRIGGER);
-  kpm_sub.ev_trg_def.type = FORMAT_1_RIC_EVENT_TRIGGER;
-  kpm_sub.ev_trg_def.kpm_ric_event_trigger_format_1.report_period_ms = period_ms;
-
-  // Generate Action Definition
-  kpm_sub.sz_ad = 1;
-  kpm_sub.ad = calloc(kpm_sub.sz_ad, sizeof(kpm_act_def_t));
-  assert(kpm_sub.ad != NULL && "Memory exhausted");
-
-  // Multiple Action Definitions in one SUBSCRIPTION message is not supported in this project
-  // Multiple REPORT Styles = Multiple Action Definition = Multiple SUBSCRIPTION messages
-  ric_service_report_e const report_style_type = report_item->report_style_type;
-  *kpm_sub.ad = get_kpm_act_def[report_style_type](report_item);
-
-  return kpm_sub;
-}
-
-static
-bool eq_sm(sm_ran_function_t const* elem, int const id)
-{
-  if (elem->id == id)
-    return true;
-
-  return false;
-}
-
-static
-size_t find_sm_idx(sm_ran_function_t* rf, size_t sz, bool (*f)(sm_ran_function_t const*, int const), int const id)
-{
-  for (size_t i = 0; i < sz; i++) {
-    if (f(&rf[i], id))
-      return i;
-  }
-
-  assert(0 != 0 && "SM ID could not be found in the RAN Function List");
-  return 0;
-}
-
-int main(int argc, char* argv[])
-{
+int main(int argc, char *argv[]) {
   fr_args_t args = init_fr_args(argc, argv);
 
   // Init the xApp
@@ -562,64 +474,32 @@ int main(int argc, char* argv[])
   int rc = pthread_mutex_init(&mtx, &attr);
   assert(rc == 0);
 
-  sm_ans_xapp_t** hndl = (sm_ans_xapp_t**)calloc(nodes.len, sizeof(sm_ans_xapp_t*));
-  assert(hndl != NULL);
-
   ////////////
   // START KPM
   ////////////
-  int const KPM_ran_function = 2;
-
-  for (size_t i = 0; i < nodes.len; ++i) {
-    e2_node_connected_xapp_t* n = &nodes.n[i];
-
-    size_t const idx = find_sm_idx(n->rf, n->len_rf, eq_sm, KPM_ran_function);
-    assert(n->rf[idx].defn.type == KPM_RAN_FUNC_DEF_E && "KPM is not the received RAN Function");
-    // if REPORT Service is supported by E2 node, send SUBSCRIPTION
-    // e.g. OAI CU-CP
-    const size_t sz_report_styles = n->rf[idx].defn.kpm.sz_ric_report_style_list;
-    hndl[i] = calloc(sz_report_styles, sizeof(sm_ans_xapp_t));
-    assert(hndl[i] != NULL);
-    for (size_t j = 0; j < sz_report_styles; j++) {
-      ric_report_style_item_t *report_item = &n->rf[idx].defn.kpm.ric_report_style_list[j];
-      const ric_service_report_e style = report_item->report_style_type;
-      assert(style < END_RIC_SERVICE_REPORT && "Unknown E2SM-KPM REPORT style");
-      if (get_kpm_act_def[style] == NULL) {
-        printf("[xApp]: Skipping undesired E2SM-KPM REPORT style %d\n", style + 1);
-        continue;
-      }
-      // Generate KPM SUBSCRIPTION message
-      kpm_sub_data_t kpm_sub = gen_kpm_subs(&n->rf[idx].defn.kpm, report_item);
-
-      hndl[i][j] = report_sm_xapp_api(&n->id, KPM_ran_function, &kpm_sub, sm_cb_kpm);
-      assert(hndl[i][j].success == true);
-
-      free_kpm_sub_data(&kpm_sub);
-    }
-  }
+  load_slice_from_env();
+  const kpm_subscription_config_t subscription_config = {
+      .period_ms = period_ms,
+      .sst = cfg_slicing_sst,
+      .sd = cfg_slicing_sd,
+      .ue_wait_ms = 5000,
+  };
+  kpm_subscription_set_t subscriptions = kpm_subscribe_report_styles(&nodes, 2, subscription_config, sm_cb_kpm);
   ////////////
   // END KPM
   ////////////
 
   xapp_wait_end_api();
-
-  for (int i = 0; i < nodes.len; ++i) {
-    e2_node_connected_xapp_t* n = &nodes.n[i];
-    size_t const idx = find_sm_idx(n->rf, n->len_rf, eq_sm, KPM_ran_function);
-    for (size_t j = 0; j < n->rf[idx].defn.kpm.sz_ric_report_style_list; j++) {
-      // Remove the handle previously returned
-      if (hndl[i][j].success == true)
-        rm_report_sm_xapp_api(hndl[i][j].u.handle);
-    }
-    free(hndl[i]);
-  }
-  free(hndl);
-
-  free_kpm_meas_unit_hash_table();
+  kpm_unsubscribe_report_styles(&subscriptions);
 
   // Stop the xApp
   while (try_stop_xapp_api() == false)
     usleep(1000);
+
+  free_kpm_meas_unit_hash_table();
+  kpm_reset_ue_registry();
+  rc = pthread_mutex_destroy(&mtx);
+  assert(rc == 0);
 
   printf("Test xApp run SUCCESSFULLY\n");
 }

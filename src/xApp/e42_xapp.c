@@ -195,6 +195,7 @@ e42_xapp_t* init_e42_xapp(fr_args_t const* args)
 
   init_msg_dispatcher(&xapp->msg_disp);
 
+#ifdef SQLITE3_XAPP
   char* dir = get_conf_db_dir(args);
   assert(strlen(dir) < 128 && "String too large");
   char* db_name = get_conf_db_name(args);
@@ -220,6 +221,9 @@ e42_xapp_t* init_e42_xapp(fr_args_t const* args)
 
   free(dir);
   free(db_name);
+#elif defined(NONE_XAPP)
+  init_db_xapp(&xapp->db, NULL);
+#endif
 
 
   const pthread_mutexattr_t *attr = NULL;
@@ -417,6 +421,8 @@ sm_ans_xapp_t report_sm_sync_xapp(e42_xapp_t* xapp, global_e2_node_id_t* id, uin
   // Generate and registry the ric_req_id
   ric_gen_id_t ric_id = generate_ric_gen_id(xapp, RIC_SUBSCRIPTION_PROCEDURE_ACTIVE , rf_id, id, cb);
 
+  reset_sync_ui(&xapp->sync);
+
   // Send message 
   send_subscription_request(xapp, id, ric_id, data);
 
@@ -460,6 +466,7 @@ void rm_report_sm_sync_xapp(e42_xapp_t* xapp, int ric_req_id)
     exit(-1);
   }
 
+  reset_sync_ui(&xapp->sync);
   // Send message
   send_ric_subscription_delete(xapp, ans.val.id);
 
@@ -509,6 +516,8 @@ sm_ans_xapp_t control_sm_sync_xapp(e42_xapp_t* xapp, global_e2_node_id_t* id, ui
   // Generate and registry the ric_req_id
   ric_gen_id_t ric_id = generate_ric_gen_id(xapp, RIC_CONTROL_PROCEDURE_ACTIVE, ran_func_id, id, NULL);
 
+  reset_sync_ui(&xapp->sync);
+  xapp->control_success = false;
   // Send the message
   send_control_request(xapp, id, ric_id, ctrl_msg);  
 
@@ -521,7 +530,7 @@ sm_ans_xapp_t control_sm_sync_xapp(e42_xapp_t* xapp, global_e2_node_id_t* id, ui
   // Remove the active procedure, control request  
   rm_act_proc(&xapp->act_proc, ric_id.ric_req_id ); 
  
-  sm_ans_xapp_t const ans = {.success = true};
+  sm_ans_xapp_t const ans = {.success = xapp->control_success};
   return ans;
 }
 

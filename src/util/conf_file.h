@@ -7,7 +7,7 @@
 
 #include <stdint.h>
 #define FR_IP_ADDRESS_LEN 16
-#define FR_CONF_FILE_LEN 128
+#define FR_CONF_FILE_LEN 1024
 
 #define E2AP_DEFAULT_PORT 36421
 #define E42_DEFAULT_PORT 36422

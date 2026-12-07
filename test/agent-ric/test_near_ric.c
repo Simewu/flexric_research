@@ -3,6 +3,7 @@
  */
 
 #include "../src/ric/near_ric_api.h"
+#include "../src/ric/map_e2_node_sockaddr.h"
 #include "../src/agent/e2_agent_api.h"
 
 #include "../rnd/fill_rnd_data_gtp.h"                  
@@ -225,6 +226,16 @@ sm_io_ag_ran_t init_sm_io_ag_ran(void)
 int main(int argc, char *argv[])
 {
   init_rnd_seed(NULL);
+
+  map_e2_node_sockaddr_t disconnected = {0};
+  init_map_e2_node_sad(&disconnected);
+  global_e2_node_id_t missing = {0};
+  sctp_info_t address = {0};
+  if (find_map_e2_node_sad(&disconnected, &missing, &address)) {
+    fprintf(stderr, "Disconnected E2 node unexpectedly had an SCTP association\n");
+    return EXIT_FAILURE;
+  }
+  free_map_e2_node_sad(&disconnected);
 
   // Init the Agent
   const int mcc = 208; 

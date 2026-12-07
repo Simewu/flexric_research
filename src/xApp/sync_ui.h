@@ -23,6 +23,7 @@ void init_sync_ui(sync_ui_t* s);
 void free_sync_ui(sync_ui_t* s);
 
 void cond_wait_sync_ui(sync_ui_t* s, uint32_t ms);
+void reset_sync_ui(sync_ui_t* s);
 
 void signal_sync_ui(sync_ui_t* s); 
 

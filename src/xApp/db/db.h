@@ -19,6 +19,8 @@ typedef struct{
 
 #ifdef SQLITE3_XAPP
   sqlite3* handler;
+#elif defined(NONE_XAPP)
+  void* handler;
 #else
   static_assert(0!=0, "Unknown DB selected for the xApp"); 
 #endif

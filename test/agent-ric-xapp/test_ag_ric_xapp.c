@@ -222,8 +222,9 @@ sm_ag_if_ans_t write_subs_rc(void const* data)
 static 
 int cnt_mac = 0;
 static
-void sm_cb_mac(sm_ag_if_rd_t const* rd)
+void sm_cb_mac(sm_ag_if_rd_t const* rd, global_e2_node_id_t const* node_id)
 {
+  (void)node_id;
   assert(rd != NULL);
   assert(rd->type == INDICATION_MSG_AGENT_IF_ANS_V0);
   assert(rd->ind.type == MAC_STATS_V0); 
@@ -238,8 +239,9 @@ void sm_cb_mac(sm_ag_if_rd_t const* rd)
 static 
 int cnt_rlc = 0;
 static
-void sm_cb_rlc(sm_ag_if_rd_t const* rd)
+void sm_cb_rlc(sm_ag_if_rd_t const* rd, global_e2_node_id_t const* node_id)
 {
+  (void)node_id;
   assert(rd != NULL);
   assert(rd->type == INDICATION_MSG_AGENT_IF_ANS_V0);
   assert(rd->ind.type == RLC_STATS_V0); 
@@ -255,8 +257,9 @@ void sm_cb_rlc(sm_ag_if_rd_t const* rd)
 static 
 int cnt_gtp = 0;
 static
-void sm_cb_gtp(sm_ag_if_rd_t const* rd)
+void sm_cb_gtp(sm_ag_if_rd_t const* rd, global_e2_node_id_t const* node_id)
 {
+  (void)node_id;
   assert(rd != NULL);
   assert(rd->type == INDICATION_MSG_AGENT_IF_ANS_V0);
   assert(rd->ind.type == GTP_STATS_V0); 
@@ -269,8 +272,9 @@ void sm_cb_gtp(sm_ag_if_rd_t const* rd)
 }
 
 static
-void sm_cb_kpm(sm_ag_if_rd_t const* rd)
+void sm_cb_kpm(sm_ag_if_rd_t const* rd, global_e2_node_id_t const* node_id)
 {
+  (void)node_id;
   assert(rd != NULL);
   assert(rd->type == INDICATION_MSG_AGENT_IF_ANS_V0);
   assert(rd->ind.type == KPM_STATS_V3_0); 
@@ -287,8 +291,9 @@ void sm_cb_kpm(sm_ag_if_rd_t const* rd)
 }
 
 static
-void sm_cb_rc(sm_ag_if_rd_t const* rd)
+void sm_cb_rc(sm_ag_if_rd_t const* rd, global_e2_node_id_t const* node_id)
 {
+  (void)node_id;
   assert(rd != NULL);
   assert(rd->type == INDICATION_MSG_AGENT_IF_ANS_V0);
   assert(rd->ind.type == RAN_CTRL_STATS_V1_03); 

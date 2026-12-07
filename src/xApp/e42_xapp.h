@@ -63,6 +63,7 @@ typedef struct e42_xapp_s
 
   // Syncronization primitives
    sync_ui_t sync;
+   atomic_bool control_success;
 
   // Active Procedures. 
   // It provides a monotonically increasing RIC request ID

@@ -50,6 +50,11 @@ if(XAPP_DB STREQUAL "SQLITE3_XAPP")
                          ../../util/time_now_us.c
                          )
   target_link_libraries(e42_xapp_db_obj PUBLIC asn1_nr_rrc)
+elseif(XAPP_DB STREQUAL "NONE_XAPP")
+  add_library(e42_xapp_db_obj OBJECT
+                         db.c
+                         ../../util/time_now_us.c
+                         )
 else()
   message(FATAL_ERROR "Unknown XAPP_DB selected")
 endif()

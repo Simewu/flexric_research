@@ -11,6 +11,8 @@
 #include <stdio.h>
 #include <string.h>
 
+#ifdef SQLITE3_XAPP
+
 typedef struct{
   global_e2_node_id_t id;
   sm_ag_if_rd_t rd;
@@ -157,3 +159,26 @@ void write_db_xapp(db_xapp_t* db, global_e2_node_id_t const* id, sm_ag_if_rd_t c
   push_tsnq(&db->q, &d, sizeof(d) );
 }
 
+#elif defined(NONE_XAPP)
+
+void init_db_xapp(db_xapp_t* db, char const* db_filename)
+{
+  (void)db;
+  (void)db_filename;
+}
+
+void close_db_xapp(db_xapp_t* db)
+{
+  (void)db;
+}
+
+void write_db_xapp(db_xapp_t* db, global_e2_node_id_t const* id, sm_ag_if_rd_t const* rd)
+{
+  (void)db;
+  (void)id;
+  (void)rd;
+}
+
+#else
+#error "Unknown DB selected for the xApp"
+#endif

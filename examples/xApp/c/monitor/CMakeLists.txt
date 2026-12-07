@@ -4,6 +4,7 @@ add_subdirectory(RRC_MESSAGES)
 
 add_executable(xapp_kpm_moni 
 		xapp_kpm_moni.c
+                ../metrics_factory.c
                 ../../../../src/util/alg_ds/alg/defer.c
 		../../../../src/util/alg_ds/alg/murmur_hash_32.c
 		../../../../src/util/alg_ds/ds/assoc_container/assoc_ht_open_address.c
@@ -15,6 +16,7 @@ add_executable(xapp_kpm_moni
                       -pthread
                       -lsctp
                       -ldl
+                      -lm
 		      )
 target_compile_definitions(xapp_kpm_moni PRIVATE KPM_MEAS_LIST="${KPM_MEAS_LIST}")
 
@@ -85,3 +87,51 @@ target_link_libraries(xapp_rc_moni
                      -lsctp
                      -ldl
                      )
+
+add_executable(xapp_kpm_moni_write_to_csv
+		xapp_kpm_moni_write_to_csv.c
+                ../metrics_factory.c
+                ../../../../src/util/alg_ds/alg/defer.c
+                ../../../../src/util/alg_ds/alg/murmur_hash_32.c
+                ../../../../src/util/alg_ds/ds/assoc_container/assoc_ht_open_address.c
+              )
+
+target_link_libraries(xapp_kpm_moni_write_to_csv
+                    PUBLIC
+                    e42_xapp
+                    -pthread
+                    -lsctp
+                    -ldl
+                      -lm
+                      )
+
+target_compile_definitions(xapp_kpm_moni_write_to_csv PRIVATE KPM_MEAS_LIST="${KPM_MEAS_LIST}")
+
+add_executable(xapp_kpm_moni_write_to_influxdb
+		xapp_kpm_moni_write_to_influxdb.c
+                ../metrics_factory.c
+                ../../../../src/util/alg_ds/alg/defer.c
+                ../../../../src/util/alg_ds/alg/murmur_hash_32.c
+                ../../../../src/util/alg_ds/ds/assoc_container/assoc_ht_open_address.c
+              )
+
+target_link_libraries(xapp_kpm_moni_write_to_influxdb
+                    PUBLIC
+                    e42_xapp
+                    -pthread
+                    -lsctp
+                    -ldl
+                      -lm
+                      )
+target_compile_definitions(xapp_kpm_moni_write_to_influxdb PRIVATE KPM_MEAS_LIST="${KPM_MEAS_LIST}")
+
+add_executable(metrics_factory_test
+                ../metrics_factory_test.c
+                ../metrics_factory.c
+                ../../../../src/util/alg_ds/alg/murmur_hash_32.c
+                ../../../../src/util/alg_ds/ds/assoc_container/assoc_ht_open_address.c
+              )
+target_compile_definitions(metrics_factory_test PRIVATE ${E2AP_ENCODING} ${E2AP_VERSION} ${XAPP_DB} ${KPM_VERSION})
+target_link_libraries(metrics_factory_test PRIVATE e42_xapp -pthread -lsctp -ldl -lm)
+
+add_test(NAME metrics_factory_test COMMAND metrics_factory_test)

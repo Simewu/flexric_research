@@ -27,7 +27,9 @@ bool eq_gnb_du_ue_id_e2sm(gnb_du_e2sm_t const * m0, gnb_du_e2sm_t const * m1)
       return false;
 
     // RAN UE ID
-    if (*m0->ran_ue_id != *m1->ran_ue_id)
+    if ((m0->ran_ue_id == NULL) != (m1->ran_ue_id == NULL))
+      return false;
+    if (m0->ran_ue_id != NULL && *m0->ran_ue_id != *m1->ran_ue_id)
       return false;
 
     return true;
